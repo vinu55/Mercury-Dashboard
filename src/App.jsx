@@ -1,127 +1,122 @@
+import {
+  getAuthSession,
+  onAuthStateChange,
+  fetchUserRole,
+  signIn,
+  signOut,
+} from './services/authService.js';
+
+import {
+  fetchEnquiries,
+  updateEnquiryStatus,
+  updateEnquiry,
+  deleteEnquiry as deleteEnquiryService,
+  updateAnalysisReport as updateAnalysisReportService,
+} from './services/enquiryService.js';
+import { retrySavedIntakeAnalysis } from './services/intakeService.js';
+
+import {
+  createMarineWorkflow,
+  deleteMarineWorkflow,
+  fetchMarineWorkflows,
+  updateMarineWorkflow,
+} from './services/marineWorkflowService.js';
+
+import {
+  formatDate,
+  localIntakeFileUrl,
+  stageIndexFromEnquiryStatus,
+  getArea,
+  normalizeArea,
+  areaColor,
+} from './utils/enquiryHelpers.js';
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { loadLetterheadSettings } from './services/letterheadSettingsService.js';
 import {
-  Activity,
-  BriefcaseBusiness,
+  Anchor,
+  Factory,
+  Leaf,
+  SunMedium,
   Check,
-  ChevronDown,
-  Clock3,
-  Download,
-  FileText,
-  Filter,
-  LogOut,
-  Moon,
-  Pencil,
-  Search,
-  Settings,
-  ShieldCheck,
-  Sparkles,
-  Sun,
-  Trash2,
-  UploadCloud,
-  X,
 } from 'lucide-react';
 
 import {
-  Bar,
-  BarChart,
-  CartesianGrid,
-  Cell,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts';
+  areas,
+  serviceCatalogDefaults,
+  serviceTabs,
+  HOME_STAGE_DB_STATUSES,
+  jobTypes,
+} from './constants/enquiryConfig.js';
+import {
+  normalizeMarineProjects,
+  MARINE_PHASES,
+} from './marineWorkflowUtils.js';
 
-import { supabase } from './supabase.js';
+import LoginScreen from './components/auth/LoginScreen';
+import Topbar from './components/layout/Topbar';
+import Sidebar from './components/layout/Sidebar';
+import PageHeading from './components/layout/PageHeading';
+import HomeDashboard from './components/dashboard/HomeDashboard';
+import IntakeReviewModal from './components/intake/IntakeReviewModal';
+import EditEnquiryModal from './components/modals/EditEnquiryModal';
+import ServicePageRenderer from './components/layout/ServicePageRenderer.jsx';
+import DashboardPageRenderer from './components/layout/DashboardPageRenderer.jsx';
+import { HomeCalendarWidget } from './components/CalendarPage.jsx';
+import AdminPageRenderer from './components/layout/AdminPageRenderer.jsx';
+import { uploadAndProcessDocument } from './services/documentService.js';
 
-const areas = [
-  { name: 'Marine Boiler Solutions', short: 'Marine', color: '#315ba7' },
-  { name: 'Land Boiler Solutions', short: 'Land', color: '#d16b43' },
-  { name: 'Bioenergy Solutions', short: 'Bioenergy', color: '#278c6d' },
-  { name: 'Solar Energy Solutions', short: 'Solar', color: '#d5a12d' },
-  { name: 'Spare Parts', short: 'Spare parts', color: '#54828b' },
-  { name: 'Other', short: 'Other', color: '#8c83a8' },
-];
-const jobTypes = [
-  'Installation',
-  'Inspection',
-  'Maintenance',
-  'Repair',
-  'Overhauling',
-  'Spare Parts Requirement',
-  'Technical Support',
-  'Quotation Request',
-  'Consultation',
-  'Other',
-];
-const getArea = (text = '') => {
-  const value = text.toLowerCase();
+import { exportEnquiries } from './utils/exportEnquiries.js';
+import {
+  prepareIntakeFiles,
+  prepareIntakeNote,
+  prepareIntakeLink,
+  removeIntakeStorageFile,
+  analyzeIntake,
+  saveIntakeRecords,
+} from './services/intakeService.js';
 
-  if (/marine|ship|vessel|naval/.test(value)) return areas[0].name;
-  if (/land boiler|industrial boiler|burner|boilers/.test(value)) return areas[1].name;
-  if (/bioenergy|biomass|biofuel/.test(value)) return areas[2].name;
-  if (/solar|photovoltaic|inverter|pv system/.test(value)) return areas[3].name;
-  if (/spare|valve|pump|parts|component/.test(value)) return areas[4].name;
-
-  return areas[5].name;
+const homeStageLabel = (index) => `${index + 1}. ${MARINE_PHASES[index]?.label || MARINE_PHASES[0].label}`;
+const defaultCatalog = () => JSON.parse(JSON.stringify(serviceCatalogDefaults));
+const serviceIcon = (icon, size = 18) => {
+  const common = { size, strokeWidth: 1.8 };
+  if (icon === 'marine') return <Anchor {...common} />;
+  if (icon === 'land') return <Factory {...common} />;
+  if (icon === 'bio') return <Leaf {...common} />;
+  return <SunMedium {...common} />;
 };
 
-const normalizeArea = (value = '', fallbackText = '') => {
-  const text = String(value).toLowerCase();
 
-  if (text.includes('marine')) return areas[0].name;
-  if (text.includes('land') || text.includes('boiler') || text === 'industry' || text === 'engineering') return areas[1].name;
-  if (text.includes('bio')) return areas[2].name;
-  if (text.includes('solar')) return areas[3].name;
-  if (text.includes('spare') || text.includes('procurement')) return areas[4].name;
-  if (text && text !== 'other') return areas[5].name;
 
-  return getArea(fallbackText);
-};
-
-const areaColor = (name) =>
-  areas.find((area) => area.name === name)?.color || areas[5].color;
-
-const formatDate = (value) => {
-  if (!value) return '—';
-
-  return new Date(value).toLocaleDateString('en-GB', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-  });
-};
-
-const mapEnquiry = (item) => {
-  const searchableText = [
-    item.subject,
-    item.message,
-    item.company,
-    item.contact_name,
-    item.job_type,
-  ].filter(Boolean).join(' ');
-
-  const area = normalizeArea(item.area, searchableText);
-
-  return {
-    dbId: item.id,
-    documentId: item.document_id,
-    id: `ME-${String(item.id).slice(0, 5).toUpperCase()}`,
-    date: formatDate(item.enquiry_date || item.created_at),
-    client: item.company || item.contact_name || item.email || 'Unknown client',
-    area,
-    job: item.job_type || item.subject || 'General enquiry',
-    urgency: item.urgency || item.priority || 'Normal',
-    summary: item.ai_summary || item.message || item.subject || 'No description provided.',
-    status: item.status || 'New',
-    owner: item.owner || 'Unassigned',
-  };
-};
 
 export default function App() {
   const [rows, setRows] = useState([]);
-  const [statusFilter, setStatusFilter] = useState('All statuses');
+  const [activeDashboardSection, setActiveDashboardSection] = useState(() => window.location.pathname.startsWith('/projects/') ? 'Marine' : 'home');
+  const [homeEnquiryTarget, setHomeEnquiryTarget] = useState(null);
+  const [calendarEvents, setCalendarEvents] = useState(() => {
+    try { return JSON.parse(localStorage.getItem('mercury-calendar-notes') || '[]'); }
+    catch { return []; }
+  });
+  const [activeTab, setActiveTab] = useState('Services');
+  const [catalog, setCatalog] = useState(() => {
+    try { return { ...defaultCatalog(), ...JSON.parse(localStorage.getItem('mercury-service-catalog') || '{}') }; }
+    catch { return defaultCatalog(); }
+  });
+  const [newService, setNewService] = useState('');
+const [marineWorkflowProjects, setMarineWorkflowProjects] = useState(() => {
+  try {
+    const saved = JSON.parse(
+      localStorage.getItem('mercury-marine-workflow-projects') || '[]'
+    );
+
+    return Array.isArray(saved)
+  ? normalizeMarineProjects(saved)
+  : [];
+  } catch {
+    return [];
+  }
+});
+  const [statusFilter, setStatusFilter] = useState('All stages');
   const [areaFilter, setAreaFilter] = useState('All service areas');
   const [query, setQuery] = useState('');
   const [deletingId, setDeletingId] = useState(null);
@@ -130,13 +125,28 @@ export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [loadingRows, setLoadingRows] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [uploadText, setUploadText] = useState('');
+  const [intakeQueue, setIntakeQueue] = useState([]);
+  const [intakeNoteDraft, setIntakeNoteDraft] = useState('');
+  const [intakeLinkDraft, setIntakeLinkDraft] = useState('');
+  const [intakeAnalyzing, setIntakeAnalyzing] = useState(false);
+  const [intakeAnalysisError, setIntakeAnalysisError] = useState('');
+  const [intakeMasterId, setIntakeMasterId] = useState('');
+  const [intakeRetryAvailable, setIntakeRetryAvailable] = useState(false);
+  const [intakeSaving, setIntakeSaving] = useState(false);
+  const [intakeReview, setIntakeReview] = useState(null);
+  const [intakeReviewOpen, setIntakeReviewOpen] = useState(false);
+  const intakeFileRef = useRef(null);
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [authError, setAuthError] = useState('');
 
   const [toast, setToast] = useState('');
+  const [confirmDialog, setConfirmDialog] = useState(null);
+  const confirmResolverRef = useRef(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [theme, setTheme] = useState(() => {
     return localStorage.getItem('mercury-theme') || 'light';
   });
@@ -154,10 +164,48 @@ const [savingEdit, setSavingEdit] = useState(false);
 
   const fileRef = useRef(null);
   const isAdmin = role === 'Admin';
+  useEffect(() => {
+    if (/^\/updates\/?$/.test(window.location.pathname)) {
+      window.history.replaceState({}, '', '/');
+    }
+  }, []);
+  useEffect(() => { loadLetterheadSettings(); }, []);
+  useEffect(() => { localStorage.setItem('mercury-calendar-notes', JSON.stringify(calendarEvents)); }, [calendarEvents]);
+  useEffect(() => { localStorage.setItem('mercury-marine-workflow-projects', JSON.stringify(marineWorkflowProjects)); }, [marineWorkflowProjects]);
+  useEffect(() => { document.body.classList.toggle('dark', theme === 'dark'); }, [theme]);
+  const saveCatalog = (next) => {
+    setCatalog(next);
+    localStorage.setItem('mercury-service-catalog', JSON.stringify(next));
+  };
+  const activeService = Object.prototype.hasOwnProperty.call(catalog, activeDashboardSection) ? activeDashboardSection : null;
+  const openDivisionEnquiry = (row) => {
+    const division = String(row.area || '').toLowerCase();
+    const section = division.includes('marine') ? 'Marine'
+      : division.includes('land') ? 'Land'
+        : division.includes('bioenergy') ? 'Bioenergy'
+          : division.includes('solar') ? 'Solar Energy' : null;
+    if (!section) {
+      notify('No division page is configured for this enquiry.');
+      return;
+    }
+    setHomeEnquiryTarget({ id: row.id, token: Date.now() });
+    setActiveDashboardSection(section);
+  };
 
   const notify = (message) => {
     setToast(message);
     window.setTimeout(() => setToast(''), 3200);
+  };
+
+  const requestConfirmation = (message, { title = 'Confirm action', confirmLabel = 'Confirm', danger = false } = {}) => new Promise((resolve) => {
+    confirmResolverRef.current = resolve;
+    setConfirmDialog({ message, title, confirmLabel, danger });
+  });
+  const resolveConfirmation = (confirmed) => {
+    setConfirmDialog(null);
+    const resolve = confirmResolverRef.current;
+    confirmResolverRef.current = null;
+    resolve?.(confirmed);
   };
 
   const changeTheme = (nextTheme) => {
@@ -165,121 +213,200 @@ const [savingEdit, setSavingEdit] = useState(false);
     localStorage.setItem('mercury-theme', nextTheme);
   };
 
-  // Authentication
   useEffect(() => {
-    let mounted = true;
-
-    const loadSession = async () => {
-      const { data, error } = await supabase.auth.getSession();
-
-      if (!mounted) return;
-
-      if (error) {
-        console.error('Session error:', error);
-        setAuthReady(true);
-        return;
-      }
-
-      setUser(data.session?.user || null);
-
-      if (!data.session?.user) {
-        setRole('User');
-        setAuthReady(true);
+    const closeTransientUi = (event) => {
+      if (event.key === 'Escape') {
+        setMobileNavOpen(false);
+        setSettingsOpen(false);
+        if (confirmResolverRef.current) resolveConfirmation(false);
       }
     };
-
-    loadSession();
-
-    const {
-      data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, session) => {
-      if (!mounted) return;
-
-      setUser(session?.user || null);
-
-      if (!session?.user) {
-        setRole('User');
-        setRows([]);
-        setAuthReady(true);
-      } else {
-        setAuthReady(false);
-      }
-    });
-
-    return () => {
-      mounted = false;
-      subscription.unsubscribe();
-    };
+    window.addEventListener('keydown', closeTransientUi);
+    return () => window.removeEventListener('keydown', closeTransientUi);
   }, []);
 
-  // Load verified role
-  useEffect(() => {
-    let mounted = true;
+  // Authentication
+useEffect(() => {
+  let mounted = true;
 
-    const loadProfile = async () => {
-      if (!user) return;
+  const loadSession = async () => {
+    const { data, error } = await getAuthSession();
 
-      try {
-        const { data, error } = await supabase
-          .from('profiles')
-          .select('id, role')
-          .eq('id', user.id)
-          .single();
-
-        if (error) throw error;
-        if (!mounted) return;
-
-        setRole(data.role === 'admin' ? 'Admin' : 'User');
-      } catch (error) {
-        console.error('Profile loading error:', error);
-
-        if (mounted) {
-          setRole('User');
-          notify('Could not verify your role. Read-only access enabled.');
-        }
-      } finally {
-        if (mounted) setAuthReady(true);
-      }
-    };
-
-    if (user) loadProfile();
-
-    return () => {
-      mounted = false;
-    };
-  }, [user]);
-
-  // Load enquiries
-  const loadEnquiries = async () => {
-    if (!user) return;
-
-    setLoadingRows(true);
-
-    const { data, error } = await supabase
-      .from('enquiries')
-      .select('*')
-      .order('created_at', { ascending: false });
+    if (!mounted) return;
 
     if (error) {
-      console.error('Enquiry loading error:', error);
-      notify('Could not load enquiries. Check your Supabase policies.');
-      setLoadingRows(false);
+      console.error('Session error:', error);
+      setAuthReady(true);
       return;
     }
 
-    setRows((data || []).map(mapEnquiry));
-    setLoadingRows(false);
+    setUser(data.session?.user || null);
+
+    if (!data.session?.user) {
+      setRole('User');
+      setAuthReady(true);
+    }
   };
+
+  loadSession();
+
+  const {
+    data: { subscription },
+  } = onAuthStateChange((_event, session) => {
+    if (!mounted) return;
+
+    setUser(session?.user || null);
+
+    if (!session?.user) {
+      setRole('User');
+      setRows([]);
+      setAuthReady(true);
+    } else {
+      setAuthReady(false);
+    }
+  });
+
+  return () => {
+    mounted = false;
+    subscription.unsubscribe();
+  };
+}, []);
+
+  // Load verified role
+useEffect(() => {
+  let mounted = true;
+
+  const loadProfile = async () => {
+    if (!user) return;
+
+    try {
+      const userRole = await fetchUserRole(user.id);
+
+      if (!mounted) return;
+
+      setRole(userRole);
+    } catch (error) {
+      console.error('Profile loading error:', error);
+
+      if (mounted) {
+        setRole('User');
+        notify('Could not verify your role. Read-only access enabled.');
+      }
+    } finally {
+      if (mounted) setAuthReady(true);
+    }
+  };
+
+  if (user) loadProfile();
+
+  return () => {
+    mounted = false;
+  };
+}, [user]);
+
+  // Load enquiries
+const loadEnquiries = async () => {
+  if (!user) return;
+
+  setLoadingRows(true);
+
+  try {
+    const enquiries = await fetchEnquiries();
+    setRows(enquiries);
+  } catch (error) {
+    console.error('Enquiry loading error:', error);
+    notify('Could not load enquiries. Check your Supabase policies.');
+  } finally {
+    setLoadingRows(false);
+  }
+};
 
   useEffect(() => {
     if (user) loadEnquiries();
   }, [user]);
 
+  const loadMarineWorkflows = async () => {
+  if (!user) return;
+
+  try {
+    const projects = await fetchMarineWorkflows();
+
+    setMarineWorkflowProjects((current) => {
+      const databaseIds = new Set(projects.map((project) => project.id));
+
+      // Preserve older local projects until we migrate them.
+      const localOnlyProjects = current.filter(
+        (project) => !databaseIds.has(project.id)
+      );
+
+      return normalizeMarineProjects([
+        ...projects,
+        ...localOnlyProjects,
+      ]);
+    });
+  } catch (error) {
+    console.error('Marine workflow loading error:', error);
+    notify('Could not load Marine workflows from Supabase.');
+  }
+};
+
+useEffect(() => {
+  if (user) loadMarineWorkflows();
+}, [user]);
+
   // Filtered enquiries
+  const dashboardRows = useMemo(() => {
+  const rowIds = new Set(rows.map((row) => row.id));
+
+  const enquiryRows = rows.map((row) => {
+    const project = marineWorkflowProjects.find(
+      (item) => item.dbId === row.dbId || item.id === row.id
+    );
+
+    return {
+      ...row,
+      stageIndex: project?.stageIndex ?? stageIndexFromEnquiryStatus(row.status),
+      advanceStatus: project?.advanceStatus ?? row.advanceStatus ?? '',
+      advanceDetails: project?.advanceDetails ?? row.advanceDetails ?? {},
+      commercialStatus: project?.commercialStatus ?? row.commercialStatus ?? '',
+      clientPoDocumentId: project?.clientPoDocumentId ?? row.clientPoDocumentId ?? null,
+    };
+  });
+
+  const workflowRows = marineWorkflowProjects
+    .filter(
+      (project) =>
+        !project.archived &&
+        !rowIds.has(project.id)
+    )
+    .map((project) => ({
+      dbId: project.dbId || `workflow-${project.id}`,
+      id: project.id,
+      date: formatDate(project.createdAt),
+      client: project.client,
+      vessel: project.vessel,
+      area: 'Marine Boiler Solutions',
+      service: project.service || project.itemService || project.item,
+      job: project.jobType || project.job || 'Marine project',
+      urgency: project.urgency || 'Normal',
+      summary: project.summary || 'Marine workflow project',
+      status: project.status || 'In progress',
+      workflowProject: true,
+      stageIndex: project.stageIndex,
+      advanceStatus: project.advanceStatus || '',
+      advanceDetails: project.advanceDetails || {},
+      commercialStatus: project.commercialStatus || '',
+      documentId: project.documents?.length
+        ? `workflow-docs-${project.id}`
+        : null,
+    }));
+
+  return [...enquiryRows, ...workflowRows];
+}, [rows, marineWorkflowProjects]);
+
   const filtered = useMemo(() => {
-    return rows.filter((row) => {
-      const matchesStatus =
-        statusFilter === 'All statuses' || row.status === statusFilter;
+    return dashboardRows.filter((row) => {
+      const matchesStatus = statusFilter === 'All stages' || homeStageLabel(row.stageIndex) === statusFilter;
 
       const matchesArea =
         areaFilter === 'All service areas' || row.area === areaFilter;
@@ -290,19 +417,33 @@ const [savingEdit, setSavingEdit] = useState(false);
         row.summary,
         row.owner,
         row.job,
+        row.service,
+        row.vessel,
         row.area,
       ].join(' ').toLowerCase();
 
       return matchesStatus && matchesArea && searchText.includes(query.toLowerCase());
     });
-  }, [rows, statusFilter, areaFilter, query]);
+  }, [dashboardRows, statusFilter, areaFilter, query]);
 
-  const chartData = areas.map((area) => ({
+  const chartData = areas.filter((area) => ['Marine', 'Land', 'Bioenergy', 'Solar'].includes(area.short)).map((area) => ({
     name: area.short,
     area: area.name,
     total: rows.filter((row) => row.area === area.name).length,
     color: area.color,
   }));
+  const activeMarineProjects = marineWorkflowProjects.filter((project) => !project.archived && !project.executionActive && (project.division === 'Marine' || /marine/i.test(project.area || '')));
+  const marineStageColors = ['#5b64c8', '#e49a38', '#3098c7', '#9866c6', '#36a477'];
+  const projectActivityData = MARINE_PHASES.map((phase, index) => ({
+    label: `${index + 1}. ${phase.label}`,
+    count: activeMarineProjects.filter((project) => project.stageIndex === index).length,
+    color: marineStageColors[index],
+  }));
+  const projectActivityTotal = projectActivityData.reduce((total, item) => total + item.count, 0);
+  let activityStop = 0;
+  const activityGradient = projectActivityTotal
+    ? `conic-gradient(${projectActivityData.map((item) => { const start = activityStop; activityStop += (item.count / projectActivityTotal) * 100; return `${item.color} ${start}% ${activityStop}%`; }).join(', ')})`
+    : 'conic-gradient(#e5e7eb 0% 100%)';
 
   const handleChartClick = (entry) => {
     const selectedArea = entry?.area;
@@ -315,237 +456,543 @@ const [savingEdit, setSavingEdit] = useState(false);
 
   // Excel export
   const exportExcel = async () => {
-    if (!rows.length) {
-      notify('There are no enquiries to export.');
-      return;
-    }
+  try {
+    await exportEnquiries(rows);
+    notify('Excel file downloaded.');
+  } catch (error) {
+    console.error('Excel export error:', error);
+    notify(error.message || 'Could not export enquiries.');
+  }
+};
 
-    try {
-      const { default: ExcelJS } = await import('exceljs');
-      const workbook = new ExcelJS.Workbook();
-      const sheet = workbook.addWorksheet('Enquiries');
-
-      sheet.columns = [
-        { header: 'Sr. No.', key: 'serialNo', width: 10 },
-        { header: 'Enquiry ID', key: 'id', width: 16 },
-        { header: 'Date', key: 'date', width: 16 },
-        { header: 'Client / Vessel', key: 'client', width: 28 },
-        { header: 'Service area', key: 'area', width: 28 },
-        { header: 'Job type', key: 'job', width: 22 },
-        { header: 'Urgency', key: 'urgency', width: 14 },
-        { header: 'Summary', key: 'summary', width: 55 },
-        { header: 'Status', key: 'status', width: 16 },
-      ];
-
-      sheet.addRows(
-  rows.map((row, index) => ({
-    serialNo: index + 1,
-    id: row.id,
-    date: row.date,
-    client: row.client,
-    area: row.area,
-    job: row.job,
-    urgency: row.urgency,
-    summary: row.summary,
-    status: row.status,
-  }))
-);
-
-      sheet.getRow(1).font = {
-        bold: true,
-        color: { argb: 'FFFFFFFF' },
-      };
-
-      sheet.getRow(1).fill = {
-        type: 'pattern',
-        pattern: 'solid',
-        fgColor: { argb: 'FF193663' },
-      };
-
-      sheet.views = [{ state: 'frozen', ySplit: 1 }];
-      sheet.autoFilter = 'A1:I1';
-      const buffer = await workbook.xlsx.writeBuffer();
-      const url = URL.createObjectURL(new Blob([buffer], {
-        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-      }));
-
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = 'mercury-enquiries.xlsx';
-      link.click();
-      URL.revokeObjectURL(url);
-
-      notify('Excel file downloaded.');
-    } catch (error) {
-      console.error('Excel export error:', error);
-      notify('Could not export enquiries.');
-    }
-  };
-
-  // Upload and process document using Gemini Edge Function
+  // Upload and process document using the secure AI Edge Function
   
-const classifyFile = async (file) => {
-  if (!file) return;
+
+const classifyFile = async (file, targetArea = 'Other', batchMode = false) => {
+  if (!file) return false;
 
   if (!isAdmin) {
     notify('Only administrators can upload documents.');
-    return;
+    return false;
   }
 
-  // The current Gemini Edge Function supports PDF files only.
-  if (!file.name.toLowerCase().endsWith('.pdf')) {
-    notify('Please upload a PDF. Word document support is not connected yet.');
-    return;
+  const supportedFile = /\.(pdf|doc|docx|ppt|pptx|xls|xlsx|csv|png|jpe?g|webp|txt|md)$/i.test(file.name);
+
+  if (!supportedFile) {
+    if (!batchMode) notify('Choose a PDF, Word, PowerPoint, spreadsheet, image, CSV, TXT, or Markdown file.');
+    return false;
   }
 
   if (file.size > 20 * 1024 * 1024) {
-    notify('File size must be 20 MB or less.');
-    return;
+    if (!batchMode) notify(`${file.name} is larger than the 20 MB limit.`);
+    return false;
   }
 
-  setUploading(true);
-
-  let documentId = null;
-  let enquiryId = null;
+  if (!batchMode) setUploading(true);
 
   try {
-    const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
-    const objectPath = `${user.id}/${Date.now()}-${safeName}`;
+    const result = await uploadAndProcessDocument({
+      file,
+      targetArea,
+      userId: user.id,
+      onEnquiryCreated: loadEnquiries,
+    });
 
-    // 1. Upload file to Supabase Storage
-    const { error: uploadError } = await supabase.storage
-      .from('mercury-documents')
-      .upload(objectPath, file, {
-        contentType: 'application/pdf',
-        upsert: false,
-      });
+    if (result.error) {
+      await loadEnquiries();
 
-    if (uploadError) throw uploadError;
+      if (!batchMode) {
+        notify(
+          result.enquiryCreated
+            ? 'Enquiry saved, but AI processing failed. Admin review required.'
+            : result.error.message || 'Document upload failed.'
+        );
+      }
 
-    // 2. Create document record
-    const { data: document, error: documentError } = await supabase
-      .from('documents')
-      .insert({
-        file_name: file.name,
-        file_path: objectPath,
-        category: 'Other',
-        summary: 'AI analysis in progress.',
-        extracted_text: null,
-        tags: [],
-        processing_status: 'pending',
-        uploaded_by: user.id,
-      })
-      .select('id')
-      .single();
-
-    if (documentError) throw documentError;
-
-    documentId = document.id;
-
-    // 3. Immediately create a separate enquiry row
-    const { data: enquiry, error: enquiryError } = await supabase
-      .from('enquiries')
-      .insert({
-        document_id: document.id,
-        subject: file.name,
-        message: 'Document uploaded. AI analysis is pending.',
-        ai_summary: 'AI analysis in progress.',
-        area: 'Other',
-        job_type: 'Document review',
-        status: 'New',
-        priority: 'Normal',
-        urgency: 'Normal',
-        created_by: user.id,
-      })
-      .select('id')
-      .single();
-
-    if (enquiryError) throw enquiryError;
-
-    enquiryId = enquiry.id;
-
-    // 4. Show the new row before calling Gemini
-    await loadEnquiries();
-    notify('File uploaded. Enquiry added. AI analysis started.');
-
-    // 5. Process the same document using Gemini
-    const { data: processed, error: processError } =
-      await supabase.functions.invoke('process-enquiry', {
-        body: { document_id: document.id },
-      });
-
-    if (processError) throw processError;
-
-    if (!processed?.success) {
-      throw new Error(processed?.error || 'AI processing failed.');
+      return result.enquiryCreated;
     }
 
-    await loadEnquiries();
-    notify('AI analysis completed. Enquiry updated successfully.');
+    if (!batchMode) {
+      notify(
+        result.aiProcessed
+          ? 'AI analysis completed. Enquiry updated successfully.'
+          : 'File uploaded. Enquiry added for admin review.'
+      );
+    }
 
+    return result.enquiryCreated;
   } catch (error) {
-    console.error('Document processing error:', error);
-
-    // Keep the enquiry row even when Gemini fails
-    if (documentId) {
-      await supabase
-        .from('documents')
-        .update({ processing_status: 'failed' })
-        .eq('id', documentId);
-    }
-
-    if (enquiryId) {
-      await supabase
-        .from('enquiries')
-        .update({
-          status: 'Processing Failed',
-          ai_summary: 'AI processing failed. Admin review required.',
-        })
-        .eq('id', enquiryId);
-    }
-
-    await loadEnquiries();
-
-    notify(
-      enquiryId
-        ? 'Enquiry saved, but AI processing failed. Admin review required.'
-        : error.message || 'Document upload failed.'
-    );
+    console.error('Document upload error:', error);
+    if (!batchMode) notify(error.message || 'Document upload failed.');
+    return false;
   } finally {
-    setUploading(false);
+    if (!batchMode) setUploading(false);
   }
 };
 
 
-  // Update status
-  const updateStatus = async (id, status) => {
-    if (!isAdmin) {
-      notify('You have read-only access.');
-      return;
+const classifyFiles = async (inputFiles, targetArea = 'Other') => {
+  if (!isAdmin) { notify('Only administrators can upload documents.'); return; }
+  const files = Array.from(inputFiles || []);
+  if (!files.length) { notify('Select files or enter enquiry text first.'); return; }
+  setUploading(true);
+  let uploaded = 0;
+  const notAdded = [];
+  try {
+    for (const file of files) {
+      if (await classifyFile(file, targetArea, true)) uploaded += 1;
+      else notAdded.push(file.name);
+    }
+    await loadEnquiries();
+    notify(`${uploaded} of ${files.length} files added.${notAdded.length ? ` Not added: ${notAdded.join(', ')}.` : ''} PDFs are sent for AI extraction; other formats are saved for admin review.`);
+  } finally { setUploading(false); }
+};
+
+const handleHomeUploads = (inputFiles, targetArea = 'Other') => {
+  const files = Array.from(inputFiles || []);
+  const note = uploadText.trim();
+  if (note) files.push(new File([note], `Pasted_Enquiry_${new Date().toISOString().slice(0, 10)}.txt`, { type: 'text/plain' }));
+  setUploadText('');
+  return classifyFiles(files, targetArea);
+};
+
+
+const addIntakeFiles = (inputFiles) => {
+  if (!isAdmin) {
+    notify('Only administrators can create enquiries.');
+    return;
+  }
+
+  const { additions, errors } = prepareIntakeFiles(inputFiles);
+
+  errors.forEach((message) => notify(message));
+
+  if (additions.length) {
+    setIntakeReview(null);
+    setIntakeReviewOpen(false);
+    setIntakeAnalysisError('');
+    setIntakeMasterId('');
+    setIntakeRetryAvailable(false);
+    setIntakeQueue((current) => [...current, ...additions]);
+  }
+};
+
+
+
+const addIntakeNote = () => {
+  const note = prepareIntakeNote(intakeNoteDraft);
+  if (!note) return;
+
+  setIntakeReview(null);
+  setIntakeReviewOpen(false);
+  setIntakeAnalysisError('');
+  setIntakeMasterId('');
+  setIntakeRetryAvailable(false);
+  setIntakeQueue((current) => [...current, note]);
+  setIntakeNoteDraft('');
+};
+
+const addIntakeLink = () => {
+  try {
+    const link = prepareIntakeLink(intakeLinkDraft);
+    if (!link) return;
+    setIntakeReview(null);
+    setIntakeReviewOpen(false);
+    setIntakeAnalysisError('');
+    setIntakeMasterId('');
+    setIntakeRetryAvailable(false);
+    setIntakeQueue((current) => [...current, link]);
+    setIntakeLinkDraft('');
+  } catch (error) {
+    notify(error.message || 'Enter a valid website link.');
+  }
+};
+
+
+
+const removeIntakeItem = async (id) => {
+  const item = intakeQueue.find((queued) => queued.id === id);
+
+  try {
+    if (item?.storagePath) {
+      await removeIntakeStorageFile(item.storagePath);
     }
 
-    const previousRows = rows;
+    setIntakeReview(null);
+    setIntakeReviewOpen(false);
+    setIntakeAnalysisError('');
+    setIntakeMasterId('');
+    setIntakeRetryAvailable(false);
+    setIntakeQueue((current) =>
+      current.filter((queued) => queued.id !== id)
+    );
+  } catch (error) {
+    console.error('Intake file removal error:', error);
+    notify(error.message || 'Could not remove the intake file.');
+  }
+};
 
-    setRows((current) =>
-      current.map((row) => row.dbId === id ? { ...row, status } : row)
+
+
+const analyzeIntakeQueue = async ({ retrySaved = false } = {}) => {
+  if (!isAdmin || (!retrySaved && !intakeQueue.length) || intakeAnalyzing) return;
+  if (retrySaved && !intakeMasterId) return;
+
+  setIntakeAnalyzing(true);
+  setIntakeAnalysisError('');
+
+  try {
+  let vendorProfiles = [];
+
+  try {
+    const savedVendors = JSON.parse(
+      localStorage.getItem('mercury-vendors') || '[]'
     );
 
-    const { error } = await supabase
-      .from('enquiries')
-      .update({ status })
-      .eq('id', id);
+    vendorProfiles = Array.isArray(savedVendors)
+      ? savedVendors.filter((vendor) => vendor?.status === 'Active')
+      : [];
+  } catch {
+    vendorProfiles = [];
+  }
 
-    if (error) {
-      console.error('Status update error:', error);
-      setRows(previousRows);
-      notify('Could not update enquiry status.');
-      return;
+  const review = retrySaved
+    ? await retrySavedIntakeAnalysis({ intakeMasterId, areas })
+    : await analyzeIntake({ intakeQueue, intakeMasterId, areas, vendorProfiles });
+
+    setIntakeMasterId(review.masterId);
+    setIntakeRetryAvailable(false);
+    setIntakeReview(review);
+    setIntakeReviewOpen(true);
+  } catch (error) {
+    console.error('Local AI intake error:', error);
+    if (error.masterId) setIntakeMasterId(error.masterId);
+    setIntakeRetryAvailable(Boolean(error.canRetrySaved));
+    setIntakeAnalysisError(
+      error.message || 'Could not analyze the queued documents.'
+    );
+    notify(error.message || 'Could not analyze the queued documents.');
+  } finally {
+    setIntakeAnalyzing(false);
+  }
+};
+
+
+const updateIntakeReview = (field, value) => setIntakeReview((current) => ({ ...current, [field]: value }));
+
+
+const saveIntakeEnquiry = async (event) => {
+  event.preventDefault();
+
+  if (!isAdmin || !intakeReview || intakeSaving) return;
+
+  if (
+    !intakeReview.client.trim() ||
+    !intakeReview.itemService.trim()
+  ) {
+    notify('Client and item/service are required.');
+    return;
+  }
+
+  setIntakeSaving(true);
+
+  try {
+    let savedVendors = [];
+
+try {
+  const parsedVendors = JSON.parse(
+    localStorage.getItem('mercury-vendors') || '[]'
+  );
+
+  savedVendors = Array.isArray(parsedVendors) ? parsedVendors : [];
+} catch {
+  savedVendors = [];
+}
+
+const result = await saveIntakeRecords({
+  intakeReview,
+  intakeQueue,
+  userId: user.id,
+  savedVendors,
+});
+
+const divisionShort = areas.find((area) => area.name === intakeReview.division)?.short || intakeReview.division;
+const workflowDivisionLabel = divisionShort === 'Solar' ? 'Solar Energy' : divisionShort;
+const divisionEntityLabel = divisionShort === 'Marine' ? 'Client / Vessel' : divisionShort === 'Land' ? 'Client / Site' : divisionShort === 'Solar' ? 'Client / Site' : 'Client / Facility';
+const hasDivisionWorkflow = ['Marine', 'Land', 'Bioenergy', 'Solar'].includes(divisionShort);
+
+if (hasDivisionWorkflow) {
+  await createMarineWorkflow({
+    enquiryId: result.enquiryId,
+    masterId: result.masterId,
+    projectData: {
+      division: workflowDivisionLabel,
+      area: intakeReview.division,
+      entityLabel: divisionEntityLabel,
+      client: intakeReview.client.trim(),
+      vessel: intakeReview.vessel?.trim() || '',
+      site: divisionShort === 'Marine' ? '' : intakeReview.vessel?.trim() || '',
+      itemService: intakeReview.itemService.trim(),
+      service: intakeReview.itemService.trim(),
+      item: intakeReview.itemService.trim(),
+      jobType: intakeReview.jobType,
+      category: intakeReview.jobType,
+      urgency: intakeReview.urgency,
+      summary: intakeReview.summary.trim(),
+      createdAt: intakeReview.enquiryDate,
+      analysisReport: result.analysisReport,
+      intakeSources: result.intakeSources,
+      analysisReportDocumentId: result.savedDocuments.find((document) => document.isReport)?.id || null,
+      documents: result.savedDocuments.map((document) => ({
+        id: `intake-document-${document.id}`,
+        dbDocumentId: document.id,
+        name: document.file_name,
+        kind: document.kind,
+        source: document.isReport ? 'AI' : 'Client',
+        stage: 0,
+        stageName: 'Intake Review',
+        date: intakeReview.enquiryDate,
+        uploadedAt: new Date().toISOString(),
+        size: document.size,
+        type: document.type,
+        extension: `.${String(document.file_name).split('.').pop()}`,
+        localPath: document.path,
+        externalUrl: document.externalUrl,
+        content: document.extractedText || '',
+        textExtract: document.extractedText || '',
+        isReport: document.isReport,
+      })),
+      documentAnalysis: {
+        analyzedAt: new Date().toISOString(),
+        fileCount: result.savedDocuments.length,
+        extractedText: result.savedDocuments.map((document) => document.extractedText).filter(Boolean).join('\n\n').slice(0, 12000),
+        highlights: [intakeReview.summary.trim(), ...result.savedDocuments.map((document) => document.file_name)].filter(Boolean).slice(0, 4),
+      },
+      extractedDetails: {
+        requestedWork: intakeReview.summary.trim(),
+        equipment: intakeReview.itemService.trim(),
+        technicalSpecs: intakeReview.specs.trim(),
+        clientReference: intakeReview.clientReference.trim(),
+      },
+    },
+  });
+}
+
+    await loadEnquiries();
+
+    setIntakeQueue([]);
+    setIntakeReview(null);
+    setIntakeReviewOpen(false);
+    setIntakeNoteDraft('');
+    setIntakeLinkDraft('');
+    setIntakeMasterId('');
+    setIntakeRetryAvailable(false);
+    setIntakeAnalysisError('');
+
+    notify(
+      `Enquiry ${result.masterId} created. Files and AI report are stored locally at ${intakeReview.localDirectoryPath}.`
+    );
+  } catch (error) {
+    console.error('Intake save error:', error);
+    notify(error.message || 'Could not create the enquiry. Your queue is still available.');
+  } finally {
+    setIntakeSaving(false);
+  }
+};
+
+
+const closeIntakeReview = () => { setIntakeReviewOpen(false); setIntakeReview(null); };
+
+
+  // Update status
+  const updateStatus = async (id, status) => {
+  if (!isAdmin) {
+    notify('You have read-only access.');
+    return false;
+  }
+
+  const previousRows = rows;
+
+  setRows((current) =>
+    current.map((row) => row.dbId === id ? { ...row, status } : row)
+  );
+
+  try {
+    await updateEnquiryStatus(id, status);
+    notify('Enquiry status updated.');
+    return true;
+  } catch (error) {
+    console.error('Status update error:', error);
+    setRows(previousRows);
+    notify('Could not update enquiry status.');
+    return false;
+  }
+};
+
+  const updateWorkflowStage = async (row, stageIndex) => {
+  if (!isAdmin) {
+    notify('You have read-only access.');
+    return;
+  }
+
+  const index = Math.max(0, Math.min(4, Number(stageIndex)));
+  const now = new Date().toISOString();
+
+  const project = marineWorkflowProjects.find(
+    (item) =>
+      (item.dbId === row.dbId || item.id === row.id) &&
+      !item.archived
+  );
+
+  const internalStatuses = [
+    'Awaiting admin review',
+    'Proposal approved',
+    'Client order confirmed',
+    'Vendor fulfilment confirmed',
+    'Ready for invoicing & closing',
+  ];
+
+  const nextHistory = project
+    ? [
+        ...(project.history || []),
+        {
+          date: now.slice(0, 10),
+          timestamp: now,
+          title: `Stage changed from Home to ${homeStageLabel(index)}`,
+          description:
+            'Admin updated the workflow stage from the Home enquiries table.',
+        },
+      ]
+    : [];
+
+  try {
+    // Update the original enquiry status.
+    if (row.dbId && !String(row.dbId).startsWith('workflow-')) {
+      const saved = await updateStatus(
+        row.dbId,
+        HOME_STAGE_DB_STATUSES[index]
+      );
+
+      if (!saved) return;
     }
 
-    notify('Enquiry status updated.');
-  };
+    // Save Marine workflow changes in Supabase.
+    if (project?.dbId) {
+      const {
+        dbId,
+        id,
+        stageIndex: previousStage,
+        status: previousStatus,
+        history,
+        createdAt,
+        ...projectData
+      } = project;
+
+      await updateMarineWorkflow(project.dbId, {
+        stage_index: index,
+        status: internalStatuses[index],
+        project_data: projectData,
+        history: nextHistory,
+      });
+    }
+
+    // Update local state after successful database updates.
+    if (project) {
+      setMarineWorkflowProjects((current) =>
+        current.map((item) =>
+          item.id !== project.id || item.archived
+            ? item
+            : {
+                ...item,
+                stageIndex: index,
+                status: internalStatuses[index],
+                history: nextHistory,
+              }
+        )
+      );
+    }
+
+    notify('Marine workflow stage updated successfully.');
+  } catch (error) {
+    console.error('Marine workflow stage update error:', error);
+    notify('Could not update the Marine workflow stage.');
+  }
+};
 
   // Open edit window
+
+
+const handleMarineProjectsChange = async (nextProjects) => {
+  const previousProjects = marineWorkflowProjects;
+  const persistExistingOrCreate = async (project, dbId, projectData) => {
+    const updates = {
+      stage_index: project.stageIndex ?? 0,
+      status: project.status || 'Active',
+      project_data: projectData,
+      history: project.history || [],
+    };
+    try {
+      await updateMarineWorkflow(dbId, updates, project.workflowRowId);
+      return { ...project, dbId };
+    } catch (error) {
+      if (error?.code !== 'PGRST116') throw error;
+      const record = await createMarineWorkflow({
+        enquiryId: dbId,
+        masterId: project.id,
+        stageIndex: updates.stage_index,
+        status: updates.status,
+        history: updates.history,
+        projectData,
+      });
+      return { ...project, dbId: record.enquiry_id || dbId, workflowRowId: record.id };
+    }
+  };
+
+  try {
+    const saved = await Promise.all(nextProjects.map(async (project) => {
+      const previousProject = previousProjects.find((item) => item.id === project.id);
+      if (previousProject && JSON.stringify(previousProject) === JSON.stringify(project)) return project;
+      // Intake upload already inserts its marine_workflows row. A row-derived
+      // project may not yet be in React state, so update that row by enquiry_id
+      // instead of trying to insert a duplicate on the first stage change.
+      if (!previousProject && project.dbId && !String(project.dbId).startsWith('workflow-')) {
+        const { dbId, workflowRowId, id, stageIndex, status, history, createdAt, workflowManaged, ...projectData } = project;
+        return persistExistingOrCreate({ ...project, stageIndex, status, history }, dbId, { ...projectData, createdAt });
+      }
+      if (project.workflowRowId) {
+        const { dbId, workflowRowId, id, stageIndex, status, history, createdAt, workflowManaged, ...projectData } = project;
+        return persistExistingOrCreate({ ...project, stageIndex, status, history }, dbId, { ...projectData, createdAt });
+      }
+      if (!previousProject || !project.dbId) {
+        const { dbId, workflowRowId, id, stageIndex, status, history, createdAt, workflowManaged, ...projectData } = project;
+        const record = await createMarineWorkflow({ enquiryId: dbId || null, masterId: id, projectData: { ...projectData, createdAt } });
+        return { ...project, dbId: record.enquiry_id || null, workflowRowId: record.id };
+      }
+      if (project.dbId) {
+        const {
+          dbId,
+          workflowRowId,
+          id,
+          stageIndex,
+          status,
+          history,
+          createdAt,
+          workflowManaged,
+          ...projectData
+        } = project;
+
+        return persistExistingOrCreate({ ...project, stageIndex, status, history }, dbId, { ...projectData, createdAt });
+      }
+      return project;
+    }));
+
+    setMarineWorkflowProjects(saved);
+  } catch (error) {
+    console.error('Marine workflow save error:', error);
+    notify(error?.message ? `Could not save workflow changes: ${error.message}` : 'Could not save workflow changes to Supabase.');
+  }
+};
+
 const openEdit = (row) => {
   if (!isAdmin) {
     notify('You have read-only access.');
@@ -578,20 +1025,15 @@ const saveEdit = async (event) => {
   setSavingEdit(true);
 
   try {
-    const { error } = await supabase
-      .from('enquiries')
-      .update({
-        company: editForm.client.trim(),
-        area: editForm.area,
-        job_type: editForm.job.trim(),
-        urgency: editForm.urgency,
-        priority: editForm.urgency,
-        ai_summary: editForm.summary.trim(),
-        status: editForm.status,
-      })
-      .eq('id', editingRow.dbId);
-
-    if (error) throw error;
+    await updateEnquiry(editingRow.dbId, {
+  company: editForm.client.trim(),
+  area: editForm.area,
+  job_type: editForm.job.trim(),
+  urgency: editForm.urgency,
+  priority: editForm.urgency,
+  ai_summary: editForm.summary.trim(),
+  status: editForm.status,
+});
 
     await loadEnquiries();
 
@@ -605,6 +1047,19 @@ const saveEdit = async (event) => {
   }
 };
 
+const saveAnalysisReport = async (report) => {
+  if (!isAdmin || !editingRow?.analysisReportDocumentId) throw new Error('Only admins can edit saved analysis reports.');
+  try {
+    await updateAnalysisReportService(editingRow.analysisReportDocumentId, report);
+    setEditingRow((current) => current ? { ...current, analysisReport: report } : current);
+    await loadEnquiries();
+    notify('AI Analysis Report saved.');
+  } catch (error) {
+    notify(error.message || 'Could not save the AI Analysis Report.');
+    throw error;
+  }
+};
+
 
 
 const deleteEnquiry = async (row) => {
@@ -613,8 +1068,9 @@ const deleteEnquiry = async (row) => {
     return;
   }
 
-  const confirmed = window.confirm(
-    `Delete enquiry ${row.id} and its uploaded document permanently?`
+  const confirmed = await requestConfirmation(
+    `Delete enquiry ${row.id} and its uploaded document permanently?`,
+    { title: 'Delete enquiry permanently?', confirmLabel: 'Delete', danger: true }
   );
 
   if (!confirmed) return;
@@ -622,47 +1078,10 @@ const deleteEnquiry = async (row) => {
   setDeletingId(row.dbId);
 
   try {
-    // Find the uploaded file path
-    if (row.documentId) {
-      const { data: document, error: fetchError } = await supabase
-        .from('documents')
-        .select('file_path')
-        .eq('id', row.documentId)
-        .maybeSingle();
-
-      if (fetchError) throw fetchError;
-
-      // Delete the actual file from Storage
-      if (document?.file_path) {
-        const { error: storageError } = await supabase.storage
-          .from('mercury-documents')
-          .remove([document.file_path]);
-
-        if (storageError) throw storageError;
-      }
-    }
-
-    // Delete the enquiry row
-    const { error: enquiryError } = await supabase
-      .from('enquiries')
-      .delete()
-      .eq('id', row.dbId);
-
-    if (enquiryError) throw enquiryError;
-
-    // Delete the document record
-    if (row.documentId) {
-      const { error: documentError } = await supabase
-        .from('documents')
-        .delete()
-        .eq('id', row.documentId);
-
-      if (documentError) throw documentError;
-    }
+    await deleteEnquiryService(row.dbId, row.documentId);
 
     await loadEnquiries();
     notify('Enquiry and associated document deleted.');
-
   } catch (error) {
     console.error('Delete enquiry error:', error);
     notify(error.message || 'Could not delete enquiry.');
@@ -671,738 +1090,244 @@ const deleteEnquiry = async (row) => {
   }
 };
 
+const deleteMarineProject = async (project, options = {}) => {
+  const divisionName = project.division || (/land/i.test(project.area || '') ? 'Land' : 'Marine');
+  if (!isAdmin) {
+    notify('Only administrators can delete division enquiries.');
+    return false;
+  }
+  if (!options.confirmed && !await requestConfirmation(`Permanently delete ${divisionName} enquiry ${project.id}? This removes its workflow record and attached project files.`, { title: `Delete ${divisionName} enquiry permanently?`, confirmLabel: 'Delete', danger: true })) return false;
+  try {
+    const sourceRow = rows.find((row) => row.dbId === project.dbId || row.id === project.id);
+    const dbId = project.dbId || sourceRow?.dbId;
+    if (dbId && !String(dbId).startsWith('workflow-')) {
+      await deleteEnquiryService(dbId, sourceRow?.documentId || project.documentId);
+    }
+    if (project.workflowRowId || dbId) {
+      await deleteMarineWorkflow(dbId || null, project.workflowRowId || null);
+    }
+    setMarineWorkflowProjects((current) => current.filter((item) => item.id !== project.id));
+    await loadEnquiries();
+    notify(`${divisionName} enquiry and workflow record permanently deleted.`);
+    return true;
+  } catch (error) {
+    console.error('Delete Marine project error:', error);
+    notify(error.message || 'Could not delete the Marine enquiry.');
+    return false;
+  }
+};
+
 
   // Login and logout
   const handleLogin = async (event) => {
-    event.preventDefault();
-    setAuthError('');
+  event.preventDefault();
+  setAuthError('');
 
-    const { error } = await supabase.auth.signInWithPassword({
-      email: email.trim(),
-      password,
-    });
+  const { error } = await signIn(email.trim(), password);
 
-    if (error) setAuthError(error.message);
-  };
+  if (error) setAuthError(error.message);
+};
 
   const handleLogout = async () => {
-    const { error } = await supabase.auth.signOut();
+  const { error } = await signOut();
 
-    if (error) {
-      notify('Could not sign out. Please try again.');
-      return;
-    }
+  if (error) {
+    notify('Could not sign out. Please try again.');
+    return;
+  }
 
-    setSettingsOpen(false);
-  };
+  setSettingsOpen(false);
+};
 
-  const greetingName =
+  const rawGreetingName =
     user?.user_metadata?.name ||
     user?.email?.split('@')[0] ||
     'there';
+  const greetingName = /^bhimreddy$/i.test(rawGreetingName.trim()) ? 'Bhimreddy' : rawGreetingName;
 
-  if (!authReady) {
-    return (
-      <div className="login-screen">
-        <div className="login-card">
-          <img className="login-logo" src="/mercury-logo.png" alt="Mercury Energy Solutions" />
-          <h1>Mercury Enquiry Desk</h1>
-          <p>Checking your secure workspace…</p>
-        </div>
-      </div>
-    );
-  }
-
-  if (!user) {
-    return (
-      <div className="login-screen">
-        <form className="login-card" onSubmit={handleLogin}>
-          <img className="login-logo" src="/mercury-logo.png" alt="Mercury Energy Solutions" />
-          <h1>Welcome</h1>
-          <p>Sign in to manage your service enquiries.</p>
-
-          <label>
-            Email address
-            <input
-              type="email"
-              value={email}
-              onChange={(event) => setEmail(event.target.value)}
-              autoComplete="username"
-              required
-            />
-          </label>
-
-          <label>
-            Password
-            <input
-              type="password"
-              value={password}
-              onChange={(event) => setPassword(event.target.value)}
-              autoComplete="current-password"
-              required
-            />
-          </label>
-
-          {authError && <div className="auth-error">{authError}</div>}
-
-          <button type="submit" className="button button-primary login-submit">
-            Sign in
-          </button>
-
-          <small>Access is assigned by your Mercury workspace administrator.</small>
-        </form>
-      </div>
-    );
-  }
+  if (!authReady || !user) {
+  return (
+    <LoginScreen
+      authReady={authReady}
+      user={user}
+      handleLogin={handleLogin}
+      email={email}
+      setEmail={setEmail}
+      password={password}
+      setPassword={setPassword}
+      authError={authError}
+    />
+  );
+}
 
   return (
     <div className={`app-shell ${theme === 'dark' ? 'dark' : ''}`}>
-      <header className="topbar">
-        <div className="topbar-brand">
-          <img src="/mercury-logo.png" alt="Mercury Energy Solutions" />
-          <span>Enquiry Dashboard</span>
-        </div>
-
-        <div className="topbar-right">
-          <span className="connection-label">
-            <i /> Connected
-          </span>
-
-          <span className="role-label">
-            <ShieldCheck size={15} />
-            {role}
-          </span>
-
-          <div className="settings-wrap">
-            <button
-              className={`settings-button ${settingsOpen ? 'selected' : ''}`}
-              onClick={() => setSettingsOpen((open) => !open)}
-              aria-label="Open settings"
-              aria-expanded={settingsOpen}
-            >
-              <Settings size={17} />
-              <span>Settings</span>
-              <ChevronDown size={14} />
-            </button>
-
-            {settingsOpen && (
-              <>
-                <button
-                  className="settings-dismiss"
-                  aria-label="Close settings"
-                  onClick={() => setSettingsOpen(false)}
-                />
-
-                <div className="settings-menu">
-                  <div className="settings-heading">Workspace settings</div>
-
-                  <div className="settings-role">
-                    <span className="settings-role-icon">
-                      <ShieldCheck size={17} />
-                    </span>
-                    <div>
-                      <b>{role} account</b>
-                      <small>{isAdmin ? 'Full access' : 'Read-only access'}</small>
-                    </div>
-                  </div>
-
-                  <div className="settings-divider" />
-
-                  <span className="settings-label">Appearance</span>
-                  <div className="theme-options">
-                    <button
-                      className={theme === 'light' ? 'active' : ''}
-                      onClick={() => changeTheme('light')}
-                    >
-                      <Sun size={15} /> Light
-                    </button>
-                    <button
-                      className={theme === 'dark' ? 'active' : ''}
-                      onClick={() => changeTheme('dark')}
-                    >
-                      <Moon size={15} /> Dark
-                    </button>
-                  </div>
-
-                  <div className="settings-divider" />
-
-                  <button className="logout-button" onClick={handleLogout}>
-                    <LogOut size={16} />
-                    Log out
-                  </button>
-                </div>
-              </>
-            )}
-          </div>
-        </div>
-      </header>
-
+      <Topbar role={role} mobileNavOpen={mobileNavOpen} setMobileNavOpen={setMobileNavOpen} />
+      <div className="workspace-layout">
+      <Sidebar
+  activeDashboardSection={activeDashboardSection}
+  setActiveDashboardSection={setActiveDashboardSection}
+  setActiveTab={setActiveTab}
+  catalog={catalog}
+  serviceIcon={serviceIcon}
+  greetingName={greetingName}
+  role={role}
+  isAdmin={isAdmin}
+  theme={theme}
+  changeTheme={changeTheme}
+  settingsOpen={settingsOpen}
+  setSettingsOpen={setSettingsOpen}
+  handleLogout={handleLogout}
+  mobileNavOpen={mobileNavOpen}
+  setMobileNavOpen={setMobileNavOpen}
+/>
       <main className="content">
-        <section className="page-heading">
-          <div>
-            <div className="eyebrow">
-              <span className="live-dot" />
-              MERCURY ENERGY SOLUTIONS
-            </div>
-            <h1>Welcome, {greetingName}</h1>
-            <p>Manage and review your incoming service enquiries.</p>
-          </div>
+        
+<PageHeading
+  activeDashboardSection={activeDashboardSection}
+  activeService={activeService}
+  greetingName={greetingName}
+  exportExcel={exportExcel}
+  isAdmin={isAdmin}
+  intakeFileRef={intakeFileRef}
+  fileRef={fileRef}
+  handleHomeUploads={handleHomeUploads}
+/>
 
-          <div className="heading-actions">
-            <button className="button button-secondary" onClick={exportExcel}>
-              <Download size={16} />
-              Export Excel
-            </button>
 
-            {isAdmin && (
-              <button
-                className="button button-primary"
-                onClick={() => fileRef.current?.click()}
-                disabled={uploading}
-              >
-                <UploadCloud size={16} />
-                Upload enquiry
-              </button>
-            )}
+        {activeService && (
+  <ServicePageRenderer
+    activeService={activeService}
+    catalog={catalog}
+    activeTab={activeTab}
+    setActiveTab={setActiveTab}
+    isAdmin={isAdmin}
+    rows={rows}
+    openEdit={openEdit}
+    deleteEnquiry={deleteEnquiry}
+  deleteMarineProject={deleteMarineProject}
+    notify={notify}
+    fileRef={fileRef}
+    marineWorkflowProjects={marineWorkflowProjects}
+    setMarineWorkflowProjects={handleMarineProjectsChange}
+    setActiveDashboardSection={setActiveDashboardSection}
+    homeEnquiryTarget={homeEnquiryTarget}
+  />
+)}
 
-            <input
-              ref={fileRef}
-              type="file"
-              accept=".pdf,application/pdf"
-              hidden
-              onChange={(event) => {
-                classifyFile(event.target.files?.[0]);
-                event.target.value = '';
-              }}
-            />
-          </div>
-        </section>
+       <DashboardPageRenderer
+  activeDashboardSection={activeDashboardSection}
+  calendarEvents={calendarEvents}
+  setCalendarEvents={setCalendarEvents}
+  isAdmin={isAdmin}
+  rows={rows}
+  catalog={catalog}
+  setActiveDashboardSection={setActiveDashboardSection}
+  marineWorkflowProjects={marineWorkflowProjects}
+  setMarineWorkflowProjects={setMarineWorkflowProjects}
+  deleteMarineProject={deleteMarineProject}
+  notify={notify}
+  requestConfirmation={requestConfirmation}
+  openEnquiryDocuments={(project) => {
+    const division = project.division || 'Marine';
+    setActiveDashboardSection(division);
+    setHomeEnquiryTarget({ id: project.id, token: Date.now(), openDocuments: true });
+  }}
+/>
 
-        <section className="stats-grid">
-          <article className="stat-card">
-            <div className="stat-top">
-              <span>Total enquiries</span>
-              <BriefcaseBusiness size={18} />
-            </div>
-            <div className="stat-value">{rows.length}</div>
-            <div className="stat-foot">Across all service areas</div>
-          </article>
-
-          <article className="stat-card">
-            <div className="stat-top">
-              <span>Needs attention</span>
-              <Clock3 size={18} />
-            </div>
-            <div className="stat-value">
-              {rows.filter((row) => row.status === 'New' || row.urgency === 'High').length}
-            </div>
-            <div className="stat-foot">
-              {rows.filter((row) => row.urgency === 'High').length} high-priority enquiries
-            </div>
-          </article>
-
-          <article className="stat-card">
-            <div className="stat-top">
-              <span>In progress</span>
-              <Activity size={18} />
-            </div>
-            <div className="stat-value">
-              {rows.filter((row) => row.status === 'In progress').length}
-            </div>
-            <div className="stat-foot">Currently being handled</div>
-          </article>
-
-          <article className="stat-card">
-            <div className="stat-top">
-              <span>Closed enquiries</span>
-              <Check size={18} />
-            </div>
-            <div className="stat-value">
-              {rows.filter((row) => row.status === 'Closed').length}
-            </div>
-            <div className="stat-foot">Successfully completed</div>
-          </article>
-        </section>
-
-        <section className="insights-grid">
-          <article className="panel chart-panel">
-            <div className="panel-heading">
-              <div>
-                <h2>Enquiries by service area</h2>
-                <p>Click a bar to view enquiries for that service area</p>
-              </div>
-              {areaFilter !== 'All service areas' && (
-                <button
-                  className="clear-chart-filter"
-                  onClick={() => setAreaFilter('All service areas')}
-                >
-                  Clear filter <X size={13} />
-                </button>
-              )}
-            </div>
-
-            <div className="chart-wrap">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart
-                  data={chartData}
-                  margin={{ top: 12, right: 12, left: -18, bottom: 0 }}
-                >
-                  <CartesianGrid vertical={false} stroke="var(--chart-grid)" />
-                  <XAxis
-                    dataKey="name"
-                    axisLine={false}
-                    tickLine={false}
-                    tick={{ fill: 'var(--chart-text)', fontSize: 11 }}
-                  />
-                  <YAxis
-                    allowDecimals={false}
-                    axisLine={false}
-                    tickLine={false}
-                    tick={{ fill: 'var(--chart-text)', fontSize: 11 }}
-                  />
-                  <Tooltip
-                    cursor={{ fill: 'var(--chart-hover)' }}
-                    contentStyle={{
-                      background: 'var(--panel)',
-                      border: '1px solid var(--line)',
-                      borderRadius: 9,
-                      color: 'var(--text)',
-                    }}
-                  />
-                  <Bar
-                    dataKey="total"
-                    radius={[5, 5, 0, 0]}
-                    barSize={38}
-                    cursor="pointer"
-                    onClick={handleChartClick}
-                  >
-                    {chartData.map((item) => (
-                      <Cell
-                        key={item.name}
-                        fill={item.color}
-                        opacity={
-                          areaFilter === 'All service areas' || areaFilter === item.area
-                            ? 1
-                            : 0.3
-                        }
-                      />
-                    ))}
-                  </Bar>
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
-
-            <div className="chart-legend">
-              {chartData.map((item) => (
-                <button
-                  key={item.area}
-                  className={areaFilter === item.area ? 'active' : ''}
-                  onClick={() => handleChartClick(item)}
-                >
-                  <i style={{ background: item.color }} />
-                  {item.name}
-                </button>
-              ))}
-            </div>
-          </article>
-
-          <article className="panel upload-panel">
-            <div className="panel-heading">
-              <div>
-                <h2>Document upload</h2>
-                <p>AI-powered enquiry extraction</p>
-              </div>
-              <span className="ai-spark"><Sparkles size={17} /></span>
-            </div>
-
-            <button
-              className={`dropzone ${uploading ? 'busy' : ''}`}
-              disabled={uploading || !isAdmin}
-              onClick={() => fileRef.current?.click()}
-              onDragOver={(event) => event.preventDefault()}
-              onDrop={(event) => {
-                event.preventDefault();
-                classifyFile(event.dataTransfer.files?.[0]);
-              }}
-            >
-              <span className="upload-icon">
-                {uploading ? <span className="spinner" /> : <UploadCloud size={22} />}
-              </span>
-              <b>
-                {uploading
-                  ? 'Processing your document…'
-                  : isAdmin
-                    ? 'Drop your enquiry PDF here'
-                    : 'Upload restricted'}
-              </b>
-              <span>
-                {uploading
-                  ? 'Gemini is extracting and classifying the enquiry'
-                  : isAdmin
-                    ? 'or click to browse your files'
-                    : 'Your account has read-only access'}
-              </span>
-              <small>PDF · Maximum file size 20 MB</small>
-            </button>
-
-            <div className="ai-note">
-              <Sparkles size={14} />
-              <span>Each processed document creates one enquiry record.</span>
-            </div>
-          </article>
-        </section>
-
-        <section className="panel table-panel">
-          <div className="table-heading">
-            <div>
-              <div className="table-title">
-                <h2>Enquiries</h2>
-                <span className="count-pill">{filtered.length}</span>
-              </div>
-              <p>
-                {areaFilter === 'All service areas'
-                  ? 'All incoming service enquiries'
-                  : `Filtered by ${areaFilter}`}
-              </p>
-            </div>
-
-            <div className="table-controls">
-              <label className="search-box">
-                <Search size={15} />
-                <input
-                  value={query}
-                  onChange={(event) => setQuery(event.target.value)}
-                  placeholder="Search enquiries"
-                />
-              </label>
-
-              <select
-                value={areaFilter}
-                onChange={(event) => setAreaFilter(event.target.value)}
-              >
-                <option>All service areas</option>
-                {areas.map((area) => (
-                  <option key={area.name}>{area.name}</option>
-                ))}
-              </select>
-
-              <select
-                value={statusFilter}
-                onChange={(event) => setStatusFilter(event.target.value)}
-              >
-                <option>All statuses</option>
-                {['New', 'Quoted', 'In progress', 'Closed', 'Processing Failed'].map((status) => (
-                  <option key={status}>{status}</option>
-                ))}
-              </select>
-
-              <button
-                className="reset-button"
-                onClick={() => {
-                  setQuery('');
-                  setAreaFilter('All service areas');
-                  setStatusFilter('All statuses');
-                }}
-              >
-                <Filter size={14} />
-                Reset
-              </button>
-            </div>
-          </div>
-
-          <div className="table-scroll">
-            <table>
-              <thead>
-  <tr>
-    <th>SR. NO.</th>
-    <th>ENQUIRY</th>
-    <th>CLIENT / VESSEL</th>
-    <th>SERVICE AREA</th>
-    <th>JOB TYPE</th>
-    <th>URGENCY</th>
-    <th>SUMMARY</th>
-    <th>STATUS</th>
-    {isAdmin && <th>ACTIONS</th>}
-  </tr>
-</thead>
-
-              <tbody>
-  {filtered.map((row, index) => (
-    <tr key={row.dbId}>
-      {/* Serial Number */}
-      <td className="serial-cell">{index + 1}</td>
-
-      {/* Enquiry ID and Date */}
-      <td>
-        <b className="id-text">{row.id}</b>
-        <small className="date-text">{row.date}</small>
-      </td>
-
-      {/* Client / Vessel */}
-      <td>
-        <div className="client-cell">
-          <span
-            className="client-avatar"
-            style={{
-              color: areaColor(row.area),
-              background: `${areaColor(row.area)}18`,
-            }}
-          >
-            {row.client.slice(0, 1).toUpperCase()}
-          </span>
-          <b>{row.client}</b>
-        </div>
-      </td>
-
-      {/* Service Area */}
-      <td>
-        <span className="area-badge">
-          <i style={{ background: areaColor(row.area) }} />
-          {row.area.replace(' Solutions', '')}
-        </span>
-      </td>
-
-      {/* Job Type */}
-      <td className="job-cell">{row.job}</td>
-
-      {/* Urgency */}
-      <td>
-        <span className={`urgency ${row.urgency.toLowerCase()}`}>
-          <i />
-          {row.urgency}
-        </span>
-      </td>
-
-      {/* Summary */}
-      <td className="summary-cell" title={row.summary}>
-        {row.summary}
-      </td>
-
-      {/* Status */}
-      <td>
-        {isAdmin ? (
-          <select
-            className={`status-select ${row.status.toLowerCase().replace(' ', '-')}`}
-            value={row.status}
-            onChange={(event) =>
-              updateStatus(row.dbId, event.target.value)
-            }
-          >
-            {['New', 'Quoted', 'In progress', 'Closed', 'Processing Failed'].map(
-              (status) => (
-                <option key={status} value={status}>
-                  {status}
-                </option>
-              )
-            )}
-          </select>
-        ) : (
-          <span className={`status-select ${row.status.toLowerCase().replace(' ', '-')}`}>
-            {row.status}
-          </span>
-        )}
-      </td>
-
-      {/* Actions */}
-      {isAdmin && (
-        <td>
-          <div className="action-buttons">
-            <button
-              type="button"
-              className="edit-button"
-              onClick={() => openEdit(row)}
-            >
-              <Pencil size={15} />
-              Edit
-            </button>
-
-            <button
-              type="button"
-              className="delete-button"
-              disabled={deletingId === row.dbId}
-              onClick={() => deleteEnquiry(row)}
-            >
-              <Trash2 size={15} />
-              {deletingId === row.dbId ? 'Deleting…' : 'Delete'}
-            </button>
-          </div>
-        </td>
-      )}
-    </tr>
-  ))}
-</tbody>
-            </table>
-
-            {loadingRows && (
-              <div className="empty-state">
-                <span className="spinner" />
-                <b>Loading enquiries…</b>
-              </div>
-            )}
-
-            {!loadingRows && filtered.length === 0 && (
-              <div className="empty-state">
-                <FileText size={22} />
-                <b>No enquiries found</b>
-                <span>Try another search or change the filters.</span>
-              </div>
-            )}
-          </div>
-
-          <div className="table-footer">
-            Showing <b>{filtered.length}</b> of <b>{rows.length}</b> enquiries
-          </div>
-        </section>
+<AdminPageRenderer
+  activeDashboardSection={activeDashboardSection}
+  rows={rows}
+  areas={areas}
+  marineWorkflowProjects={marineWorkflowProjects}
+  setMarineWorkflowProjects={setMarineWorkflowProjects}
+  isAdmin={isAdmin}
+  catalog={catalog}
+  serviceTabs={serviceTabs}
+  serviceIcon={serviceIcon}
+  newService={newService}
+  setNewService={setNewService}
+  saveCatalog={saveCatalog}
+  notify={notify}
+  requestConfirmation={requestConfirmation}
+/>
+        
+{activeDashboardSection === "home" && (
+  <HomeDashboard
+    intakeQueue={intakeQueue}
+    intakeFileRef={intakeFileRef}
+    addIntakeFiles={addIntakeFiles}
+    isAdmin={isAdmin}
+    intakeAnalyzing={intakeAnalyzing}
+    intakeNoteDraft={intakeNoteDraft}
+    setIntakeNoteDraft={setIntakeNoteDraft}
+    intakeLinkDraft={intakeLinkDraft}
+    setIntakeLinkDraft={setIntakeLinkDraft}
+    addIntakeLink={addIntakeLink}
+    addIntakeNote={addIntakeNote}
+    removeIntakeItem={removeIntakeItem}
+    intakeAnalysisError={intakeAnalysisError}
+    intakeRetryAvailable={intakeRetryAvailable}
+    analyzeIntakeQueue={analyzeIntakeQueue}
+    rows={rows}
+    areaFilter={areaFilter}
+    setAreaFilter={setAreaFilter}
+    chartData={chartData}
+    handleChartClick={handleChartClick}
+    projectActivityTotal={projectActivityTotal}
+    activityGradient={activityGradient}
+    projectActivityData={projectActivityData}
+    calendarEvents={calendarEvents}
+    setActiveDashboardSection={setActiveDashboardSection}
+    openDivisionEnquiry={openDivisionEnquiry}
+    HomeCalendarWidget={HomeCalendarWidget}
+    filtered={filtered}
+    query={query}
+    setQuery={setQuery}
+    statusFilter={statusFilter}
+    setStatusFilter={setStatusFilter}
+    areas={areas}
+    MARINE_PHASES={MARINE_PHASES}
+    homeStageLabel={homeStageLabel}
+    marineWorkflowProjects={marineWorkflowProjects}
+    areaColor={areaColor}
+    loadingRows={loadingRows}
+  />
+)}
 
         <footer className="footer">
           <span>© 2026 Mercury Energy Solutions</span>
           <span>Enquiry Desk · Secure workspace</span>
         </footer>
       </main>
-      {editingRow && isAdmin && (
-  <div
-    className="edit-modal-overlay"
-    onClick={() => !savingEdit && setEditingRow(null)}
-  >
-    <form
-      className="edit-modal"
-      onSubmit={saveEdit}
-      onClick={(event) => event.stopPropagation()}
-    >
-      <div className="edit-modal-header">
-        <div>
-          <h2>Edit Enquiry</h2>
-          <p>Update enquiry details and save your changes.</p>
-        </div>
-
-        <button
-          type="button"
-          className="edit-close"
-          onClick={() => setEditingRow(null)}
-          disabled={savingEdit}
-        >
-          <X size={19} />
-        </button>
       </div>
+      <IntakeReviewModal
+  intakeReviewOpen={intakeReviewOpen}
+  intakeReview={intakeReview}
+  isAdmin={isAdmin}
+  closeIntakeReview={closeIntakeReview}
+  saveIntakeEnquiry={saveIntakeEnquiry}
+  localIntakeFileUrl={localIntakeFileUrl}
+  updateIntakeReview={updateIntakeReview}
+  areas={areas}
+  serviceTabs={serviceTabs}
+  vendors={JSON.parse(localStorage.getItem('mercury-vendors') || '[]')}
+  intakeSaving={intakeSaving}
+/>
+      
+<EditEnquiryModal
+  editingRow={editingRow}
+  isAdmin={isAdmin}
+  savingEdit={savingEdit}
+  setEditingRow={setEditingRow}
+  saveEdit={saveEdit}
+  editForm={editForm}
+  setEditForm={setEditForm}
+  areas={areas}
+  jobTypes={jobTypes}
+  saveAnalysisReport={saveAnalysisReport}
+/>
 
-      <div className="edit-form-grid">
-        <label>
-          Client / Vessel
-          <input
-            value={editForm.client}
-            onChange={(event) =>
-              setEditForm({ ...editForm, client: event.target.value })
-            }
-            placeholder="Enter client or vessel"
-            required
-          />
-        </label>
-
-        <label>
-          Service Area
-          <select
-            value={editForm.area}
-            onChange={(event) =>
-              setEditForm({ ...editForm, area: event.target.value })
-            }
-          >
-            {areas.map((area) => (
-              <option key={area.name} value={area.name}>
-                {area.name}
-              </option>
-            ))}
-          </select>
-        </label>
-
-        <label>
-  Job Type
-  <select
-    value={editForm.job}
-    onChange={(event) =>
-      setEditForm({ ...editForm, job: event.target.value })
-    }
-    required
-  >
-    {!jobTypes.includes(editForm.job) && editForm.job && (
-      <option value={editForm.job}>{editForm.job}</option>
-    )}
-
-    {jobTypes.map((value) => (
-      <option key={value} value={value}>
-        {value}
-      </option>
-    ))}
-  </select>
-</label>
-
-        <label>
-          Urgency
-          <select
-            value={editForm.urgency}
-            onChange={(event) =>
-              setEditForm({ ...editForm, urgency: event.target.value })
-            }
-          >
-            {['Low', 'Normal', 'High', 'Critical'].map((value) => (
-              <option key={value} value={value}>
-                {value}
-              </option>
-            ))}
-          </select>
-        </label>
-
-        <label className="edit-full-width">
-          Summary
-          <textarea
-            value={editForm.summary}
-            onChange={(event) =>
-              setEditForm({ ...editForm, summary: event.target.value })
-            }
-            rows={5}
-            placeholder="Enter enquiry summary"
-          />
-        </label>
-
-        <label className="edit-full-width">
-          Status
-          <select
-            value={editForm.status}
-            onChange={(event) =>
-              setEditForm({ ...editForm, status: event.target.value })
-            }
-          >
-            {['New', 'Quoted', 'In progress', 'Closed', 'Processing Failed'].map(
-              (value) => (
-                <option key={value} value={value}>
-                  {value}
-                </option>
-              )
-            )}
-          </select>
-        </label>
-      </div>
-
-      <div className="edit-modal-actions">
-        <button
-          type="button"
-          className="button button-secondary"
-          onClick={() => setEditingRow(null)}
-          disabled={savingEdit}
-        >
-          Cancel
-        </button>
-
-        <button
-          type="submit"
-          className="button button-primary"
-          disabled={savingEdit}
-        >
-          {savingEdit ? 'Saving…' : 'Save Changes'}
-        </button>
-      </div>
-    </form>
-  </div>
-)}
 
       {toast && (
         <div className="toast">
@@ -1410,6 +1335,7 @@ const deleteEnquiry = async (row) => {
           {toast}
         </div>
       )}
+      {confirmDialog && <div className="workspace-confirm-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) resolveConfirmation(false); }}><section className="workspace-confirm-modal" role="alertdialog" aria-modal="true" aria-labelledby="workspace-confirm-title" aria-describedby="workspace-confirm-message" onKeyDown={(event) => { if (event.key !== 'Tab') return; const buttons = event.currentTarget.querySelectorAll('button:not([disabled])'); const first = buttons[0]; const last = buttons[buttons.length - 1]; if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); } else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); } }}><h2 id="workspace-confirm-title">{confirmDialog.title}</h2><p id="workspace-confirm-message">{confirmDialog.message}</p><footer><button autoFocus type="button" onClick={() => resolveConfirmation(false)}>Cancel</button><button type="button" className={confirmDialog.danger ? 'danger' : 'primary'} onClick={() => resolveConfirmation(true)}>{confirmDialog.confirmLabel}</button></footer></section></div>}
     </div>
   );
 }

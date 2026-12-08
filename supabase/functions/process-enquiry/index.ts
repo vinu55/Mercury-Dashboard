@@ -1,5 +1,6 @@
 
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { generateOpenAI, parseOpenAIJson } from "../_shared/openai.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -26,9 +27,9 @@ Deno.serve(async (req) => {
   try {
     const supabaseUrl = Deno.env.get("SUPABASE_URL");
     const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
-    const geminiKey = Deno.env.get("GEMINI_API_KEY");
+    const openaiKey = Deno.env.get("OPENAI_API_KEY");
 
-    if (!supabaseUrl || !serviceKey || !geminiKey) {
+    if (!supabaseUrl || !serviceKey || !openaiKey) {
       throw new Error("Required server secrets are missing.");
     }
 
@@ -122,7 +123,7 @@ Deno.serve(async (req) => {
       "bytes"
     );
 
-    // Gemini prompt
+    // Structured document extraction prompt
     const prompt = `
 You are an expert business enquiry analyst for an engineering company.
 
@@ -153,109 +154,15 @@ Rules:
 - Keep the summary concise and useful for business review.
 `;
 
-    // Gemini API with automatic retries
-    let geminiResponse: Response | null = null;
-    let geminiResult: any = null;
-
-    for (let attempt = 1; attempt <= 3; attempt++) {
-      console.log(
-        `Gemini processing attempt ${attempt}/3:`,
-        document.file_name
-      );
-
-      geminiResponse = await fetch(
-        "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent",
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "x-goog-api-key": geminiKey,
-          },
-          body: JSON.stringify({
-            contents: [
-              {
-                parts: [
-                  { text: prompt },
-                  {
-                    inline_data: {
-                      mime_type: "application/pdf",
-                      data: base64File,
-                    },
-                  },
-                ],
-              },
-            ],
-            generationConfig: {
-              responseMimeType: "application/json",
-            },
-          }),
-        }
-      );
-
-      try {
-        geminiResult = await geminiResponse.json();
-      } catch {
-        geminiResult = {};
-      }
-
-      if (geminiResponse.ok) {
-        console.log("Gemini response received successfully.");
-        break;
-      }
-
-      const status = geminiResponse.status;
-      const message =
-        geminiResult?.error?.message || "Unknown Gemini API error.";
-
-      console.error(
-        `Gemini attempt ${attempt} failed:`,
-        status,
-        message
-      );
-
-      // Retry temporary errors only
-      if (![429, 500, 503].includes(status)) {
-        throw new Error(`Gemini API error (${status}): ${message}`);
-      }
-
-      if (attempt < 3) {
-        const waitTime = attempt * 5000;
-        console.log(`Retrying Gemini in ${waitTime / 1000} seconds...`);
-
-        await new Promise((resolve) =>
-          setTimeout(resolve, waitTime)
-        );
-      }
-    }
-
-    if (!geminiResponse?.ok) {
-      const message =
-        geminiResult?.error?.message || "Unknown Gemini API error.";
-
-      throw new Error(
-        `Gemini unavailable after 3 attempts: ${message}`
-      );
-    }
+    const aiResult = await generateOpenAI(openaiKey, {
+      contents: [{ parts: [{ text: prompt }, { inline_data: { mime_type: "application/pdf", data: base64File } }] }],
+      generationConfig: { responseMimeType: "application/json" },
+    });
 
     // Read AI response
-    const aiText =
-      geminiResult?.candidates?.[0]?.content?.parts
-        ?.map((part: any) => part.text || "")
-        .join("")
-        .trim();
-
-    if (!aiText) {
-      throw new Error("Gemini returned an empty response.");
-    }
-
     let extracted: any;
-
-    try {
-      extracted = JSON.parse(aiText);
-    } catch {
-      console.error("Invalid Gemini JSON response:", aiText);
-      throw new Error("Gemini returned invalid JSON.");
-    }
+    try { extracted = parseOpenAIJson(aiResult, "PDF enquiry processing"); }
+    catch { throw new Error("OpenAI returned invalid JSON."); }
 
     console.log("AI extraction completed:", document.file_name);
 
@@ -389,6 +296,6 @@ Rules:
       error: error instanceof Error
         ? error.message
         : "Unexpected processing error.",
-    }, 500);
+    }, (error as { status?: number })?.status || 500);
   }
 });

@@ -1,0 +1,3 @@
+@import './service-pages.css';
+.land-service-page { --service-accent:#d16b43; }
+.land-service-page .btn-accent { border-color:#d16b43; background:#d16b43; }

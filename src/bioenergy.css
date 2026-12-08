@@ -1,0 +1,3 @@
+@import './service-pages.css';
+.bioenergy-service-page { --service-accent:#278c6d; }
+.bioenergy-service-page .btn-accent { border-color:#278c6d; background:#278c6d; }

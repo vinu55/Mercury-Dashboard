@@ -10,6 +10,9 @@ dist/
 .env.local
 .env.*.local
 
+# Local enquiry uploads and AI-generated intake reports
+local-data/
+
 # Firebase
 .firebase/
 firebase-debug.log
