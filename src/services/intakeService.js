@@ -120,12 +120,33 @@ export const analyzeIntake = async ({
       response = await fetch('/api/intake/analyze', { method: 'POST', body });
     }
   } catch (cause) {
-    const detail = cause instanceof Error ? cause.message : 'Network request failed.';
-    const error = new Error(`The intake request lost its connection. If the upload reached the local AI service, originals are preserved at local-data/enquiries/${masterId}; retry the analysis from those saved originals without uploading again. ${detail}`);
-    error.masterId = masterId;
-    error.localDirectoryPath = `local-data/enquiries/${masterId}`;
-    error.canRetrySaved = true;
-    throw error;
+    // The server saves originals before contacting OpenAI. If the browser
+    // connection drops after the upload arrives, retry once from that saved
+    // folder instead of asking the admin to upload the files again.
+    if (!retrySaved) {
+      await new Promise((resolve) => window.setTimeout(resolve, 800));
+      try {
+        response = await fetch('/api/intake/retry', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ master_id: masterId }),
+        });
+      } catch (retryCause) {
+        const detail = retryCause instanceof Error ? retryCause.message : 'Network request failed.';
+        const error = new Error(`The intake connection dropped. The app tried once to analyse saved originals at local-data/enquiries/${masterId}, but could not reconnect. Use Retry AI Analysis to try again without uploading again. ${detail}`);
+        error.masterId = masterId;
+        error.localDirectoryPath = `local-data/enquiries/${masterId}`;
+        error.canRetrySaved = true;
+        throw error;
+      }
+    } else {
+      const detail = cause instanceof Error ? cause.message : 'Network request failed.';
+      const error = new Error(`The intake request lost its connection. Originals are preserved at local-data/enquiries/${masterId}; retry the analysis from those saved originals without uploading again. ${detail}`);
+      error.masterId = masterId;
+      error.localDirectoryPath = `local-data/enquiries/${masterId}`;
+      error.canRetrySaved = true;
+      throw error;
+    }
   }
 
   const result = await response.json().catch(() => ({}));

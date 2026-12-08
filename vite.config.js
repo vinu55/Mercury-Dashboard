@@ -440,8 +440,15 @@ ${JSON.stringify(project)}`;
           res.statusCode = 500; res.setHeader('Content-Type', 'application/json; charset=utf-8');
           const directoryPath = masterId ? path.join(process.cwd(), 'local-data', 'enquiries', masterId) : '';
           const detail = error instanceof Error ? error.message : 'Saved intake retry failed.';
-          const preservation = masterId ? ` Original files remain preserved at local-data/enquiries/${masterId}. You can retry AI Analysis again without re-uploading.` : '';
-          res.end(JSON.stringify({ success: false, error: `${detail}${preservation}`, masterId, directoryPath, retryAvailable: Boolean(directoryPath) }));
+          let retryAvailable = false;
+          if (directoryPath) {
+            try {
+              const sources = JSON.parse(await fs.readFile(path.join(directoryPath, 'analysis-sources.json'), 'utf8'));
+              retryAvailable = Array.isArray(sources) && sources.length > 0;
+            } catch { retryAvailable = false; }
+          }
+          const preservation = retryAvailable ? ` Original files remain preserved at local-data/enquiries/${masterId}. You can retry AI Analysis again without re-uploading.` : '';
+          res.end(JSON.stringify({ success: false, error: `${detail}${preservation}`, masterId, directoryPath, retryAvailable }));
         }
       })();
       return;
