@@ -362,7 +362,6 @@ export default function ExecutionDetails({ marineWorkflowProjects = [], isAdmin,
             <div className="execution-actions-layout">
               <div className="execution-actions-main">
                 <div className="execution-row-progress-actions">
-                  <small>Execution Stage · {executionStage}</small>
                   <div className="execution-action-strip">
                     {!p.executionComplete && !isLastExecutionStage && <button type="button" className="execution-next-stage" disabled={!isAdmin} onClick={()=>advanceExecution(p)}>Next <ChevronRight size={14}/></button>}
                     {!p.executionComplete && isLastExecutionStage && <button type="button" className="execution-complete" disabled={!isAdmin} onClick={()=>completeExecution(p)}><Check size={13}/>Complete</button>}
