@@ -22,6 +22,7 @@ import {
 import VendorForm from './VendorForm.jsx';
 import AIWorkingOverlay from '../common/AIWorkingOverlay.jsx';
 import { getMarineFilePayload, saveMarineFilePayload } from '../../marineWorkflowUtils.js';
+import { extractVendorProfile } from '../../services/vendorExtractionService.js';
 
 const STORAGE_KEY = 'mercury-vendors';
 
@@ -124,12 +125,7 @@ export default function VendorsPage({ isAdmin = false }) {
     if (aiExtracting || (!aiSourceText.trim() && !sourceUrls.length && !aiSourceFiles.length)) return;
     setAiExtracting(true); setAiError('');
     try {
-      const body = new FormData();
-      body.append('text', aiSourceText); body.append('urls', JSON.stringify(sourceUrls));
-      aiSourceFiles.forEach((file) => body.append('files', file, file.name));
-      const response = await fetch('/api/vendors/extract', { method: 'POST', body });
-      const result = await response.json().catch(() => ({}));
-      if (!response.ok || !result.success || !result.profile) throw new Error(result.error || `Vendor extraction returned ${response.status}.`);
+      const result = await extractVendorProfile({ text: aiSourceText, urls: sourceUrls, files: aiSourceFiles });
       const profile = result.profile;
       setAiReviewVendor({ name: profile.name || '', contactPerson: profile.contact_person || '', phone: profile.phone || '', email: profile.email || '', location: profile.location || '', capabilities: Array.isArray(profile.capabilities) ? profile.capabilities : [], brands: profile.brands || '', notes: profile.notes || '', status: 'Active', sourceLinks: sourceUrls, sourceText: aiSourceText });
     } catch (error) {

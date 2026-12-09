@@ -21,6 +21,7 @@ import { downloadAnalysisReportDocx, openAnalysisReportPdf } from '../../utils/a
 import { advanceAmountInWords, downloadAdvancePaymentPdf, formatAdvanceMoney } from '../../utils/advancePaymentPdf.js';
 import { updateAnalysisReport as updateAnalysisReportService, saveEnquiryProposal, deleteEnquiryProposal, saveEnquiryProforma, uploadEnquiryIntakeSources, createEnquiryTextAttachment, deleteEnquiryIntakeSource, getEnquirySourceUrl, renameEnquiryDocument, saveEnquiryAdvance, saveEnquiryAdvanceRecord, saveEnquiryVendorPurchaseOrder } from '../../services/enquiryService.js';
 import VendorPurchaseOrderPreview from '../../components/reports/VendorPurchaseOrderPreview.jsx';
+import { extractVendorProfile } from '../../services/vendorExtractionService.js';
 import ExecutionProcessReport from '../../components/reports/ExecutionProcessReport.jsx';
 import { normalizeVendorPurchaseOrder, vendorPoMoney, vendorPoTotal, downloadVendorPurchaseOrderPdf } from '../../utils/vendorPurchaseOrder.js';
 const VENDOR_SCOPES = [
@@ -1191,16 +1192,10 @@ const extractVendorProfile = async (overrides = {}) => {
   if (!isAdmin || vendorExtracting) return;
   setVendorExtracting(true); setVendorExtractError('');
   try {
-    const body = new FormData();
     const sourceText = overrides.text ?? vendorSourceText;
     const sourceUrls = overrides.urls ?? (overrides.url !== undefined ? (overrides.url ? [overrides.url] : []) : vendorSourceUrl.split(/[\n]+/).map((url) => url.trim()).filter(Boolean));
     const sourceFiles = overrides.files ?? vendorSourceFiles;
-    body.append('text', sourceText);
-    body.append('urls', JSON.stringify(sourceUrls));
-    sourceFiles.forEach((file) => body.append('files', file, file.name));
-    const response = await fetch('/api/vendors/extract', { method: 'POST', body });
-    const result = await response.json().catch(() => ({}));
-    if (!response.ok || !result.success || !result.profile) throw new Error(result.error || `Vendor extraction returned ${response.status}.`);
+    const result = await extractVendorProfile({ text: sourceText, urls: sourceUrls, files: sourceFiles });
     const p = result.profile;
     setVendorReviewDraft({ name: p.name || '', contactPerson: p.contact_person || '', phone: p.phone || '', email: p.email || '', location: p.location || '', capabilities: Array.isArray(p.capabilities) ? p.capabilities : [], brands: p.brands || '', notes: p.notes || '' });
   } catch (error) { setVendorExtractError(error.message || 'Could not extract vendor details.'); }
